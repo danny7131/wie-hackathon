@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Locked In — Drowsiness Dashboard</title>
+<style>
+  :root{
+    --green:#10B981; --orange:#F59E0B; --red:#EF4444; --yellow:#FBBF24;
+    --blue:#3B82F6; --surface:#111827; --page:#0B0F19; --text:#FFFFFF; --muted:#9CA3AF;
+  }
+  html,body{height:100%;margin:0;background:var(--page);color:var(--text);font-family:Inter,system-ui,Segoe UI,Roboto,Helvetica,Arial,sans-serif}
+  .wrap{max-width:1280px;margin:24px auto;padding:0 16px;display:flex;flex-direction:column;gap:16px}
+  .row{display:
+    flex;
+    gap:16px;
+    align-items:flex-start;
+    justify-content:center;}
+  .header{display:flex;align-items:center;justify-content:space-between}
+  .brand{display:flex;gap:12px;align-items:center}
+  .logo{width:20px;height:20px;border-radius:6px;background:var(--green)}
+  .badge{display:inline-flex;gap:8px;align-items:center;background:var(--green);border-radius:999px;padding:6px 10px;font-size:12px;font-weight:700;color:#0B0F19}
+  .badge .dot{width:8px;height:8px;border-radius:50%;background:#0B0F19}
+
+  /* ===== CAMERA: 680 x 480, rounded + soft shadow ===== */
+  .cam{
+    position:relative;
+    width:680px; height:480px;          /* ← requested size */
+    border-radius:18px;
+    background:#0A0F1A;
+    box-shadow:0 14px 28px rgba(0,0,0,.25);
+    overflow:hidden;
+  }
+  .cam img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:contrast(1.05) saturate(1.05)}
+
+  /* overlays (unchanged positions) */
+  .overlay{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
+  .t{position:absolute;white-space:nowrap}
+  .status{left:10px;top:60px;font-size:40px;font-weight:800}
+  .alert{left:10px;top:30px;font-size:54px;font-weight:800;color:var(--red)}
+  .eyes{left:10px;top:90px;font-size:18px;color:var(--orange)}
+  .ear{right:10px;top:30px;font-size:18px;color:var(--text)}
+  .cooldown{left:10px;bottom:10px;font-size:18px;color:var(--yellow);font-weight:800}
+  .esp{right:10px;bottom:10px;font-size:16px;color:var(--muted)}
+  .noface{left:10px;top:30px;font-size:24px;color:var(--red);font-weight:800}
+  .facedot{position:absolute;width:8px;height:8px;border-radius:50%;background:var(--blue);transform:translate(-50%, -50%)}
+
+  /* ===== PANEL: chunky card like your mock ===== */
+  .panel{
+    width:300px;                        /* comfy width next to 680px camera */
+    height:440px;                       /* match camera height */
+    background:#121826;                 /* deep slate card */
+    border-radius:18px;
+    border:1px solid rgba(255,255,255,0.06);
+    box-shadow:0 10px 24px rgba(0,0,0,.35);
+    padding:18px;
+    display:flex; flex-direction:column; gap:18px;
+  }
+  .panel-title{
+    font-size:18px;font-weight:700;letter-spacing:.2px;margin-bottom: 5px;text-align:center;color:#E5E7EB
+  }
+
+  /* Buttons styled like the image */
+  .btn{
+    display:flex;align-items:center;justify-content:center;
+    gap:8px;border-radius:14px;padding:50px 16px;
+    font-weight:700;user-select:none;cursor:pointer;
+    transition:transform .06s ease, box-shadow .12s ease, background .2s ease;
+  }
+  .btn:active{transform:translateY(1px)}
+  .btn.solid{
+    background:var(--green); color:#0B0F19;
+    box-shadow:0 10px 18px rgba(16,185,129,.35);
+  }
+  .btn.ghost{
+    background:#1B2232;
+    border:1px solid rgba(255,255,255,0.06);
+    color:#D1D5DB;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="header">
+    <div class="brand"><div class="logo"></div><div class="title">Flunk Alarm</div></div>
+    <div class="badge" id="armedBadge"><div class="dot"></div><span>Armed</span></div>
+  </div>
+
+  <div class="row">
+    <div class="cam" id="cam">
+      <!-- MJPEG stream -->
+      <img id="stream" alt="video stream"/>
+      <!-- overlays -->
+      <div class="overlay">
+        <div class="t alert" id="alert">💦 DROWSINESS ALERT! 💦</div>
+        <div class="t status" id="status">✓ AWAKE</div>
+        <div class="t eyes" id="eyes">Eyes Closed: 0/30</div>
+        <div class="t ear" id="ear">EAR: 0.287</div>
+        <div class="t cooldown" id="cooldown">Cooldown: 30s</div>
+        <div class="t esp" id="esp">ESP32-CAM</div>
+        <div class="t noface" id="noface">No face detected</div>
+        <div class="facedot" id="facedot" style="left:50%;top:50%"></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">Controls</div>
+      <div class="btn solid" id="armBtn">Arm / Disarm</div>
+      <div class="btn ghost" id="breakBtn">Break 5 min</div>
+      <div class="btn ghost" id="studyBtn">Set Study Time</div>
+    </div>
+  </div>
+</div>
+
+<script>
+  // === CONFIG: set your addresses here ===
+  const SERVER_BASE = "http://127.0.0.1:8000";
+  const STREAM_URL  = "http://192.168.4.1:81/stream";       // MJPEG URL
+
+  // === hook up stream ===
+  document.getElementById("stream").src = STREAM_URL;
+
+  // === elements ===
+  const el = {
+    status:   document.getElementById("status"),
+    alert:    document.getElementById("alert"),
+    eyes:     document.getElementById("eyes"),
+    ear:      document.getElementById("ear"),
+    cooldown: document.getElementById("cooldown"),
+    esp:      document.getElementById("esp"),
+    noface:   document.getElementById("noface"),
+    facedot:  document.getElementById("facedot"),
+    badge:    document.getElementById("armedBadge"),
+    armBtn:   document.getElementById("armBtn"),
+    breakBtn: document.getElementById("breakBtn"),
+    studyBtn: document.getElementById("studyBtn"),
+    cam:      document.getElementById("cam")
+  };
+
+  // === state ===
+  let armed = true;
+  function setBadge() {
+    el.badge.style.background = armed ? "var(--green)" : "var(--red)";
+    el.badge.querySelector("span").textContent = armed ? "Armed" : "Disarmed";
+  }
+  setBadge();
+
+  // === helpers to show states ===
+  function setAwake() {
+    el.alert.style.display = "none";
+    el.noface.style.display = "none";
+    el.eyes.style.display = "none";
+    el.cooldown.style.display = "none";
+    el.status.textContent = "✓ AWAKE";
+    el.status.style.color = "var(--green)";
+  }
+  function setWarning(eyesClosed, maxFrames) {
+    el.alert.style.display = "none";
+    el.noface.style.display = "none";
+    el.eyes.style.display = "block";
+    el.eyes.textContent = "Eyes Closed: " + eyesClosed + "/" + maxFrames;
+    el.status.textContent = "⚠ Eyes Closing";
+    el.status.style.color = "var(--orange)";
+  }
+  function setAlert() {
+    el.alert.style.display = "block";
+    el.noface.style.display = "none";
+    el.eyes.style.display = "none";
+    el.status.textContent = "🚨 ALERT";
+    el.status.style.color = "var(--red)";
+  }
+  function setCooldown(sec) {
+    el.cooldown.style.display = "block";
+    el.cooldown.textContent = "Cooldown: " + Math.max(0, Math.floor(sec)) + "s";
+  }
+  function setNoFace() {
+    el.noface.style.display = "block";
+    el.alert.style.display = "none";
+    el.eyes.style.display = "none";
+    el.status.textContent = "No Face";
+    el.status.style.color = "var(--red)";
+  }
+
+  function setEAR(val, threshold) {
+    el.ear.textContent = "EAR: " + Number(val).toFixed(3);
+    el.ear.style.color = (val > threshold) ? "var(--text)" : "var(--orange)";
+  }
+
+  function setFaceDot(nx, ny) {
+    // nx,ny are normalized 0..1 — position within the 680x480 camera container
+    const w = el.cam.clientWidth, h = el.cam.clientHeight;
+    el.facedot.style.left = (nx * w) + "px";
+    el.facedot.style.top  = (ny * h) + "px";
+  }
+
+  // === controls ===
+  el.armBtn.addEventListener("click", async () => {
+    armed = !armed; setBadge();
+    try {
+      await fetch(SERVER_BASE + "/arm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ armed })
+      });
+    } catch (e) { console.error(e); }
+  });
+
+  el.breakBtn.addEventListener("click", async () => {
+    try {
+      await fetch(SERVER_BASE + "/break", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ minutes: 5 })
+      });
+    } catch (e) { console.error(e); }
+  });
+
+  el.studyBtn.addEventListener("click", async () => {
+    const mins = prompt("Study time (minutes)?", "60");
+    if (!mins) return;
+    try {
+      await fetch(SERVER_BASE + "/arm", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ armed: true, studyMinutes: Number(mins) })
+      });
+      armed = true; setBadge();
+    } catch (e) { console.error(e); }
+  });
+
+  // === realtime status via SSE ===
+  function startSSE() {
+    try {
+      const ev = new EventSource(SERVER_BASE + "/events");
+      ev.onmessage = (m) => {
+        try {
+          const s = JSON.parse(m.data);
+          if (s.state === "awake") setAwake();
+          else if (s.state === "warning") setWarning(s.eyesClosedFrames, s.thresholdFrames);
+          else if (s.state === "alert") setAlert();
+          else if (s.state === "cooldown") { setAwake(); setCooldown(s.cooldownSeconds); }
+          else if (s.state === "noface") setNoFace();
+
+          if (typeof s.ear === "number") setEAR(s.ear, 0.25);
+          if (s.face && typeof s.face.x === "number" && typeof s.face.y === "number") setFaceDot(s.face.x, s.face.y);
+          if (!s.cooldownSeconds || s.cooldownSeconds <= 0) el.cooldown.style.display = "none";
+        } catch (e) { console.error(e); }
+      };
+      ev.onerror = () => { console.warn("SSE error; retrying in 2s"); ev.close(); setTimeout(startSSE, 2000); };
+    } catch (e) { console.error("EventSource not supported", e); }
+  }
+  startSSE();
+</script>
+</body>
+</html>
